@@ -16,6 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::process::{Command as ProcessCommand, Stdio};
 
 /// `schema_version` value for this contract.
 pub const SCHEMA_VERSION: &str = "operator.v1";
@@ -399,9 +400,9 @@ pub fn assert_capabilities_match_describe(binary: &str) {
 }
 
 fn run_json(binary: &str, args: &[&str]) -> serde_json::Value {
-    let out = std::process::Command::new(binary)
-        .args(args)
-        .output()
+    let mut command = ProcessCommand::new(binary);
+    command.args(args).stdin(Stdio::null());
+    let out = crate::conventions::output_with_retry(&mut command)
         .unwrap_or_else(|e| panic!("failed to run {binary} {args:?}: {e}"));
     assert!(
         out.status.success(),

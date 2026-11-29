@@ -37,6 +37,8 @@ impl ToolRun {
 /// Check whether `name` exists on `PATH`. Returns the name itself
 /// (not the full path) so callers can pass it straight to `Command::new`.
 pub fn find_binary(name: &str) -> Option<String> {
+    // Deliberately direct: this is the fixed system `which` utility, never a
+    // caller-supplied binary, so it cannot hit the freshly-written stub race.
     Command::new("which")
         .arg(name)
         .stdout(Stdio::null())
@@ -49,10 +51,12 @@ pub fn find_binary(name: &str) -> Option<String> {
 
 /// Run a tool and capture exit code + stdout + stderr.
 pub fn run_tool(binary: &str, args: &[&str]) -> ToolRun {
-    let output = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .args(args)
         .env_remove("EPISTEMIC_WITNESS")
-        .output()
+        .stdin(Stdio::null());
+    let output = crate::conventions::output_with_retry(&mut command)
         .unwrap_or_else(|e| panic!("Failed to run {} {:?}: {}", binary, args, e));
 
     ToolRun {
@@ -64,13 +68,14 @@ pub fn run_tool(binary: &str, args: &[&str]) -> ToolRun {
 
 /// Run a tool with `stdin_bytes` piped to its stdin.
 pub fn run_tool_with_stdin(binary: &str, args: &[&str], stdin_bytes: &[u8]) -> ToolRun {
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .args(args)
         .env_remove("EPISTEMIC_WITNESS")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        .stderr(Stdio::piped());
+    let mut child = crate::conventions::spawn_with_retry(&mut command)
         .unwrap_or_else(|e| panic!("Failed to spawn {} {:?}: {}", binary, args, e));
 
     child
@@ -96,23 +101,24 @@ pub fn run_tool_with_stdin(binary: &str, args: &[&str], stdin_bytes: &[u8]) -> T
 /// Returns the [`ToolRun`] for `tool_b` and always reaps `tool_a`.
 /// If either tool fails to start, panics.
 pub fn pipe_tools(bin_a: &str, args_a: &[&str], bin_b: &str, args_b: &[&str]) -> ToolRun {
-    let mut child_a = Command::new(bin_a)
+    let mut command_a = Command::new(bin_a);
+    command_a
         .args(args_a)
         .env_remove("EPISTEMIC_WITNESS")
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
+    let mut child_a = crate::conventions::spawn_with_retry(&mut command_a)
         .unwrap_or_else(|e| panic!("Failed to spawn {} {:?}: {}", bin_a, args_a, e));
     let child_a_stdout = child_a.stdout.take().expect("child_a stdout must be piped");
 
-    let output_b = Command::new(bin_b)
+    let mut command_b = Command::new(bin_b);
+    command_b
         .args(args_b)
         .env_remove("EPISTEMIC_WITNESS")
         .stdin(child_a_stdout)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output();
-    let output_b = match output_b {
+        .stderr(Stdio::piped());
+    let output_b = match crate::conventions::output_with_retry(&mut command_b) {
         Ok(output) => output,
         Err(error) => {
             let _ = child_a.kill();

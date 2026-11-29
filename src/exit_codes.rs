@@ -16,7 +16,7 @@
 //! Read/query subcommands never exit `1` for an empty result set.
 
 use std::collections::BTreeSet;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 pub const DOMAINS: &[&str] = &[
     "positive",
@@ -92,24 +92,14 @@ pub fn check_exit_codes(
 pub fn assert_empty_query_exits_zero(binary: &str, args: &[&str]) {
     let state = tempfile::tempdir().expect("create scratch HOME");
     let witness = state.path().join("witness.jsonl");
-    // Retry ETXTBSY: a script written moments ago may still be open for writing in another test
-    // thread's forked child, which fails exec with "Text file busy" for a few milliseconds.
-    let mut attempts = 0;
-    let out = loop {
-        match Command::new(binary)
-            .env("HOME", state.path())
-            .env("EPISTEMIC_WITNESS", &witness)
-            .args(args)
-            .output()
-        {
-            Ok(out) => break out,
-            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(e) => panic!("failed to run {binary} {args:?}: {e}"),
-        }
-    };
+    let mut command = Command::new(binary);
+    command
+        .env("HOME", state.path())
+        .env("EPISTEMIC_WITNESS", &witness)
+        .args(args)
+        .stdin(Stdio::null());
+    let out = crate::conventions::output_with_retry(&mut command)
+        .unwrap_or_else(|e| panic!("failed to run {binary} {args:?}: {e}"));
     assert_eq!(
         out.status.code(),
         Some(0),

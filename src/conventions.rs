@@ -83,7 +83,7 @@ pub fn assert_canonical_flags(operator_json: &str) {
     );
 }
 
-fn spawn_with_retry(command: &mut Command) -> std::io::Result<Child> {
+pub(crate) fn spawn_with_retry(command: &mut Command) -> std::io::Result<Child> {
     retry_on_executable_file_busy(|| command.spawn())
 }
 
@@ -107,7 +107,7 @@ where
     }
 }
 
-fn output_with_retry(command: &mut Command) -> std::io::Result<Output> {
+pub(crate) fn output_with_retry(command: &mut Command) -> std::io::Result<Output> {
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     spawn_with_retry(command)?.wait_with_output()
 }
@@ -279,6 +279,15 @@ pub fn assert_bare_invocation_does_not_hang(binary: &str) {
 mod tests {
     use super::*;
 
+    const PROCESS_LAUNCH_SOURCES: &[(&str, &str)] = &[
+        ("contract.rs", include_str!("contract.rs")),
+        ("doctor.rs", include_str!("doctor.rs")),
+        ("exit_codes.rs", include_str!("exit_codes.rs")),
+        ("helpers.rs", include_str!("helpers.rs")),
+        ("pipeline.rs", include_str!("pipeline.rs")),
+        ("redaction.rs", include_str!("redaction.rs")),
+    ];
+
     #[test]
     fn retry_handles_forced_executable_file_busy() -> std::io::Result<()> {
         let mut attempts = 0;
@@ -297,5 +306,21 @@ mod tests {
         assert_eq!(result, "started");
         assert_eq!(attempts, 2);
         Ok(())
+    }
+
+    #[test]
+    fn caller_binary_launches_use_shared_retry_helpers() {
+        let direct_output = concat!(".out", "put()");
+        let direct_spawn = concat!(".sp", "awn()");
+        for (file, source) in PROCESS_LAUNCH_SOURCES {
+            assert!(
+                !source.contains(direct_output),
+                "{file} contains a direct output() launch; use output_with_retry"
+            );
+            assert!(
+                !source.contains(direct_spawn),
+                "{file} contains a direct spawn() launch; use spawn_with_retry"
+            );
+        }
     }
 }

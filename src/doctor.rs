@@ -15,7 +15,7 @@
 use crate::contract::OperatorContract;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// `schema_version` of every doctor report.
 pub const DOCTOR_SCHEMA_VERSION: &str = "cmdrvl.doctor.v1";
@@ -203,15 +203,17 @@ pub fn check_contract_equals_capabilities(
 /// capabilities mode the embedded `contract` must also equal
 /// `capabilities --json`.
 pub fn assert_doctor_contract(binary: &str, mode: DoctorMode) {
-    let out = Command::new(binary)
-        .args(mode.args())
-        .output()
+    let mut command = Command::new(binary);
+    command.args(mode.args()).stdin(Stdio::null());
+    let out = crate::conventions::output_with_retry(&mut command)
         .unwrap_or_else(|e| panic!("failed to run {binary} {:?}: {e}", mode.args()));
     let mut v = check_doctor_run(mode, &out.stdout, out.status.code());
     if mode == DoctorMode::Capabilities {
-        let caps = Command::new(binary)
+        let mut command = Command::new(binary);
+        command
             .args(["capabilities", "--json"])
-            .output()
+            .stdin(Stdio::null());
+        let caps = crate::conventions::output_with_retry(&mut command)
             .unwrap_or_else(|e| panic!("failed to run {binary} capabilities --json: {e}"));
         v.extend(check_contract_equals_capabilities(
             &out.stdout,

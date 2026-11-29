@@ -7,7 +7,7 @@ use crate::contract::OperatorContract;
 use crate::types::OperatorManifest;
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 // ── Manifest view: operator.v1 (strict) or legacy operator.v0 ───────────────
 
@@ -220,9 +220,9 @@ pub fn assert_refusal_codes_match_source(
 
 /// Assert `--describe` exits 0 and emits valid JSON with a "name" field.
 pub fn assert_describe_valid(binary: &str) {
-    let output = Command::new(binary)
-        .arg("--describe")
-        .output()
+    let mut command = Command::new(binary);
+    command.arg("--describe").stdin(Stdio::null());
+    let output = crate::conventions::output_with_retry(&mut command)
         .unwrap_or_else(|e| panic!("Failed to run {} --describe: {}", binary, e));
 
     assert_eq!(
@@ -242,9 +242,9 @@ pub fn assert_describe_valid(binary: &str) {
 
 /// Assert `--schema` exits 0 and emits valid JSON with "properties".
 pub fn assert_schema_valid(binary: &str) {
-    let output = Command::new(binary)
-        .arg("--schema")
-        .output()
+    let mut command = Command::new(binary);
+    command.arg("--schema").stdin(Stdio::null());
+    let output = crate::conventions::output_with_retry(&mut command)
         .unwrap_or_else(|e| panic!("Failed to run {} --schema: {}", binary, e));
 
     assert_eq!(output.status.code(), Some(0), "R-006: --schema must exit 0");
@@ -264,9 +264,9 @@ pub fn assert_schema_valid(binary: &str) {
 
 /// Assert `--version` exits 0.
 pub fn assert_version_exits_zero(binary: &str) {
-    let output = Command::new(binary)
-        .arg("--version")
-        .output()
+    let mut command = Command::new(binary);
+    command.arg("--version").stdin(Stdio::null());
+    let output = crate::conventions::output_with_retry(&mut command)
         .unwrap_or_else(|e| panic!("Failed to run {} --version: {}", binary, e));
 
     assert_eq!(
@@ -284,11 +284,13 @@ pub fn assert_version_exits_zero(binary: &str) {
 pub fn assert_output_has_version(binary: &str, args: &[&str]) {
     let state = tempfile::tempdir().expect("create scratch HOME");
     let witness = state.path().join("witness.jsonl");
-    let output = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .env("HOME", state.path())
         .env("EPISTEMIC_WITNESS", &witness)
         .args(args)
-        .output()
+        .stdin(Stdio::null());
+    let output = crate::conventions::output_with_retry(&mut command)
         .unwrap_or_else(|e| panic!("Failed to run {}: {}", binary, e));
 
     // Try single JSON object first, fall back to first JSONL line.
@@ -311,11 +313,13 @@ pub fn assert_output_has_version(binary: &str, args: &[&str]) {
 pub fn assert_refusal_has_version(binary: &str, args: &[&str]) {
     let state = tempfile::tempdir().expect("create scratch HOME");
     let witness = state.path().join("witness.jsonl");
-    let output = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .env("HOME", state.path())
         .env("EPISTEMIC_WITNESS", &witness)
         .args(args)
-        .output()
+        .stdin(Stdio::null());
+    let output = crate::conventions::output_with_retry(&mut command)
         .unwrap_or_else(|e| panic!("Failed to run {}: {}", binary, e));
 
     assert_eq!(
@@ -344,11 +348,13 @@ pub fn assert_refusal_has_version(binary: &str, args: &[&str]) {
 pub fn assert_no_witness_suppresses_ledger(binary: &str, args: &[&str]) {
     let baseline_state = tempfile::tempdir().expect("create baseline scratch HOME");
     // Baseline: run without EPISTEMIC_WITNESS to get domain exit code.
-    let baseline = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .env_remove("EPISTEMIC_WITNESS")
         .env("HOME", baseline_state.path())
         .args(args)
-        .output()
+        .stdin(Stdio::null());
+    let baseline = crate::conventions::output_with_retry(&mut command)
         .unwrap_or_else(|e| panic!("Failed to run {} (baseline): {}", binary, e));
     let baseline_code = baseline.status.code();
 
@@ -361,11 +367,13 @@ pub fn assert_no_witness_suppresses_ledger(binary: &str, args: &[&str]) {
         full_args.push("--no-witness");
     }
 
-    let output = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .env("HOME", temp.path())
         .env("EPISTEMIC_WITNESS", &ledger_path)
         .args(&full_args)
-        .output()
+        .stdin(Stdio::null());
+    let output = crate::conventions::output_with_retry(&mut command)
         .unwrap_or_else(|e| panic!("Failed to run {}: {}", binary, e));
 
     assert_eq!(
@@ -397,20 +405,24 @@ pub fn assert_witness_failure_nonfatal(binary: &str, args: &[&str]) {
         .collect();
 
     // Baseline: run without witness env.
-    let baseline = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .env_remove("EPISTEMIC_WITNESS")
         .env("HOME", baseline_state.path())
         .args(&bare_args)
-        .output()
+        .stdin(Stdio::null());
+    let baseline = crate::conventions::output_with_retry(&mut command)
         .unwrap_or_else(|e| panic!("Failed to run {} (baseline): {}", binary, e));
     let baseline_code = baseline.status.code();
 
     // Run with an impossible witness path — write will fail.
-    let output = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .env("HOME", baseline_state.path())
         .env("EPISTEMIC_WITNESS", "/dev/null/impossible/witness.jsonl")
         .args(&bare_args)
-        .output()
+        .stdin(Stdio::null());
+    let output = crate::conventions::output_with_retry(&mut command)
         .unwrap_or_else(|e| panic!("Failed to run {}: {}", binary, e));
 
     assert_eq!(
@@ -430,9 +442,9 @@ pub fn assert_csv_row_count_preserved(binary: &str, csv_path: &str, csv_args: &[
         .unwrap_or_else(|e| panic!("Cannot read {}: {}", csv_path, e));
     let input_lines: Vec<&str> = input_content.lines().collect();
 
-    let output = Command::new(binary)
-        .args(csv_args)
-        .output()
+    let mut command = Command::new(binary);
+    command.args(csv_args).stdin(Stdio::null());
+    let output = crate::conventions::output_with_retry(&mut command)
         .unwrap_or_else(|e| panic!("Failed to run {}: {}", binary, e));
 
     let stdout = String::from_utf8(output.stdout).expect("stdout must be UTF-8");

@@ -54,10 +54,9 @@ fn validate_canaries(canaries: &[&str]) {
 }
 
 fn run(binary: &str, args: &[&str]) -> (Option<i32>, Vec<u8>, Vec<u8>) {
-    let output = Command::new(binary)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
+    let mut command = Command::new(binary);
+    command.args(args).stdin(Stdio::null());
+    let output = crate::conventions::output_with_retry(&mut command)
         .unwrap_or_else(|error| panic!("cannot run {binary}: {error}"));
     (output.status.code(), output.stdout, output.stderr)
 }
