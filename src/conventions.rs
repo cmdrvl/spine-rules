@@ -2,8 +2,11 @@
 //! `SOURCE_DATE_EPOCH` determinism, and non-hanging bare invocation.
 
 use std::collections::BTreeSet;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
+
+const EXECUTABLE_BUSY_RETRIES: usize = 50;
+const EXECUTABLE_BUSY_RETRY_DELAY: Duration = Duration::from_millis(20);
 
 /// `(legacy spelling, canonical spelling)`. A legacy flag may exist only as a
 /// declared alias of the canonical flag, never as an option's primary `flag`.
@@ -80,6 +83,35 @@ pub fn assert_canonical_flags(operator_json: &str) {
     );
 }
 
+fn spawn_with_retry(command: &mut Command) -> std::io::Result<Child> {
+    retry_on_executable_file_busy(|| command.spawn())
+}
+
+fn retry_on_executable_file_busy<T, F>(mut operation: F) -> std::io::Result<T>
+where
+    F: FnMut() -> std::io::Result<T>,
+{
+    let mut attempts = 0;
+    loop {
+        match operation() {
+            Ok(value) => return Ok(value),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && attempts < EXECUTABLE_BUSY_RETRIES =>
+            {
+                attempts += 1;
+                std::thread::sleep(EXECUTABLE_BUSY_RETRY_DELAY);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn output_with_retry(command: &mut Command) -> std::io::Result<Output> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    spawn_with_retry(command)?.wait_with_output()
+}
+
 /// `true` when `bytes` contain an ANSI CSI escape (`ESC [`).
 pub fn contains_ansi(bytes: &[u8]) -> bool {
     bytes.windows(2).any(|w| w == b"\x1b[")
@@ -104,8 +136,7 @@ pub fn assert_no_ansi_when_piped(binary: &str, args: &[&str]) {
         } else {
             cmd.env_remove("NO_COLOR").env_remove("TERM");
         }
-        let out = cmd
-            .output()
+        let out = output_with_retry(&mut cmd)
             .unwrap_or_else(|e| panic!("failed to run {binary} {args:?}: {e}"));
         assert!(
             !contains_ansi(&out.stdout) && !contains_ansi(&out.stderr),
@@ -122,13 +153,14 @@ pub fn assert_source_date_epoch_deterministic(binary: &str, args: &[&str]) {
     let state = tempfile::tempdir().expect("create scratch HOME");
     let witness = state.path().join("witness.jsonl");
     let run = || {
-        Command::new(binary)
+        let mut command = Command::new(binary);
+        command
             .args(args)
             .env("SOURCE_DATE_EPOCH", "1700000000")
             .env("HOME", state.path())
             .env("EPISTEMIC_WITNESS", &witness)
-            .stdin(Stdio::null())
-            .output()
+            .stdin(Stdio::null());
+        output_with_retry(&mut command)
             .unwrap_or_else(|e| panic!("failed to run {binary} {args:?}: {e}"))
     };
     let first = run();
@@ -150,13 +182,14 @@ pub fn assert_source_date_epoch_deterministic(binary: &str, args: &[&str]) {
 /// Run `binary` with stdin=/dev/null and captured stdout/stderr; fail if it
 /// is still running after `timeout`. Returns the exit code.
 pub fn run_with_timeout(binary: &str, args: &[&str], timeout: Duration) -> Option<i32> {
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .args(args)
         .stdin(Stdio::null())
         .stdout(tempfile::tempfile().expect("tempfile"))
-        .stderr(tempfile::tempfile().expect("tempfile"))
-        .spawn()
-        .unwrap_or_else(|e| panic!("failed to spawn {binary}: {e}"));
+        .stderr(tempfile::tempfile().expect("tempfile"));
+    let mut child =
+        spawn_with_retry(&mut command).unwrap_or_else(|e| panic!("failed to spawn {binary}: {e}"));
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait().expect("try_wait") {
@@ -205,19 +238,8 @@ pub fn run_captured_with_timeout(
     for (name, value) in env {
         command.env(name, value);
     }
-    // A script written moments ago can still be open for writing in another test thread's forked
-    // child, which makes exec fail with ETXTBSY ("Text file busy"). That clears in milliseconds.
-    let mut attempts = 0;
-    let mut child = loop {
-        match command.spawn() {
-            Ok(child) => break child,
-            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
-                attempts += 1;
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(e) => panic!("failed to spawn {binary}: {e}"),
-        }
-    };
+    let mut child =
+        spawn_with_retry(&mut command).unwrap_or_else(|e| panic!("failed to spawn {binary}: {e}"));
     let start = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().expect("try_wait") {
@@ -251,4 +273,29 @@ pub fn assert_bare_invocation_does_not_hang(binary: &str) {
         code.is_some(),
         "bare `{binary}` was terminated by a signal instead of exiting"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_handles_forced_executable_file_busy() -> std::io::Result<()> {
+        let mut attempts = 0;
+        let result = retry_on_executable_file_busy(|| {
+            attempts += 1;
+            if attempts == 1 {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::ExecutableFileBusy,
+                    "forced ETXTBSY",
+                ))
+            } else {
+                Ok("started")
+            }
+        })?;
+
+        assert_eq!(result, "started");
+        assert_eq!(attempts, 2);
+        Ok(())
+    }
 }
