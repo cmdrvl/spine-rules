@@ -9,6 +9,9 @@ use spine_rules::composite_key::assert_authoritative_key_output;
 use spine_rules::pipeline::*;
 use spine_rules::require_binaries;
 use std::fs;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 use tempfile::tempdir;
 
 // ── Fixture data ─────────────────────────────────────────────────────────────
@@ -101,6 +104,54 @@ const COMPOSITE_OLD: &[u8] =
     b"first,second,amount\n \tA ,East,100\nA,West,200\na\xff,b,300\na,\xffb,400\nNA,NULL,500\n";
 const COMPOSITE_NEW: &[u8] =
     b"first,second,amount\na,\xffb,400\nA,West,250\nNA,NULL,500\nA,East,100\na\xff,b,300\n";
+
+const PIPE_TOOLS_DEADLOCK_CHILD: &str = "SPINE_PIPE_TOOLS_DEADLOCK_CHILD";
+
+#[test]
+fn pipe_tools_reaps_reader_before_waiting_for_producer() {
+    if std::env::var_os(PIPE_TOOLS_DEADLOCK_CHILD).is_some() {
+        let run = pipe_tools(
+            "sh",
+            &["-c", "head -c 4000000 /dev/zero"],
+            "sh",
+            &["-c", "exit 0"],
+        );
+        assert!(
+            run.success(),
+            "exact producer/consumer probe failed: exit={:?} stderr={}",
+            run.code,
+            run.stderr_text()
+        );
+        return;
+    }
+
+    let test_binary = std::env::current_exe().expect("locate pipeline test binary");
+    let mut child = Command::new(test_binary)
+        .args([
+            "--exact",
+            "pipe_tools_reaps_reader_before_waiting_for_producer",
+            "--nocapture",
+        ])
+        .env(PIPE_TOOLS_DEADLOCK_CHILD, "1")
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .expect("spawn bounded pipe_tools probe");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().expect("poll pipe_tools probe") {
+            assert!(status.success(), "pipe_tools probe exited with {status}");
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("pipe_tools exact producer/consumer probe hung for 5 seconds");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
 
 // ── Test 1: vacuum → hashbytes → lock → lock verify ─────────────────────────
 

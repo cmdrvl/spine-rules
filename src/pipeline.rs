@@ -118,7 +118,11 @@ pub fn pipe_tools(bin_a: &str, args_a: &[&str], bin_b: &str, args_b: &[&str]) ->
         .stdin(child_a_stdout)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let output_b = match crate::conventions::output_with_retry(&mut command_b) {
+    let output_b = crate::conventions::output_with_retry(&mut command_b);
+    // `command_b` retains tool A's stdout read end through its piped stdin.
+    // Drop it before waiting for A so a large producer can observe a closed pipe.
+    drop(command_b);
+    let output_b = match output_b {
         Ok(output) => output,
         Err(error) => {
             let _ = child_a.kill();
