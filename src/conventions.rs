@@ -281,6 +281,7 @@ mod tests {
 
     const PROCESS_LAUNCH_SOURCES: &[(&str, &str)] = &[
         ("contract.rs", include_str!("contract.rs")),
+        ("conventions.rs", include_str!("conventions.rs")),
         ("doctor.rs", include_str!("doctor.rs")),
         ("exit_codes.rs", include_str!("exit_codes.rs")),
         ("helpers.rs", include_str!("helpers.rs")),
@@ -312,14 +313,23 @@ mod tests {
     fn caller_binary_launches_use_shared_retry_helpers() {
         let direct_output = concat!(".out", "put()");
         let direct_spawn = concat!(".sp", "awn()");
+        let direct_status = concat!(".sta", "tus()");
         for (file, source) in PROCESS_LAUNCH_SOURCES {
             assert!(
                 !source.contains(direct_output),
                 "{file} contains a direct output() launch; use output_with_retry"
             );
-            assert!(
-                !source.contains(direct_spawn),
-                "{file} contains a direct spawn() launch; use spawn_with_retry"
+            let allowed_spawn_calls = usize::from(*file == "conventions.rs");
+            assert_eq!(
+                source.matches(direct_spawn).count(),
+                allowed_spawn_calls,
+                "{file} contains an unexpected direct spawn() launch"
+            );
+            let allowed_status_calls = usize::from(*file == "pipeline.rs");
+            assert_eq!(
+                source.matches(direct_status).count(),
+                allowed_status_calls,
+                "{file} contains an unexpected direct status() launch"
             );
         }
     }
